@@ -47,8 +47,10 @@ import org.springframework.security.web.util.matcher.OrRequestMatcher;
  * </ul>
  *
  * <p>Kept apart from {@link McpServerAutoConfiguration} because it needs Spring Security's {@link
- * HttpSecurity}, which the tool-level context tests don't provide. Only the {@code
- * spring.ai.mcp.server.protocol: STREAMABLE} transport (Gate's default) is covered.
+ * HttpSecurity}, which the tool-level context tests don't provide. The {@code
+ * spring.ai.mcp.server.protocol: STREAMABLE} transport (Gate's default) and the {@code STATELESS}
+ * one are covered: both serve the endpoint configured by {@code
+ * spring.ai.mcp.server.streamable-http.mcp-endpoint}.
  */
 @Configuration
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
