@@ -41,7 +41,6 @@ import org.springframework.security.oauth2.client.web.OAuth2LoginAuthenticationF
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.savedrequest.HttpSessionRequestCache;
-import org.springframework.session.web.http.DefaultCookieSerializer;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
 
@@ -56,9 +55,9 @@ public class OAuth2SsoConfig {
   @Autowired private AuthConfig authConfig;
   @Autowired private SpinnakerOAuth2UserInfoService customOAuth2UserService;
   @Autowired private SpinnakerOIDCUserInfoService oidcUserInfoService;
-  @Autowired private DefaultCookieSerializer defaultCookieSerializer;
   @Autowired private ClientRegistrationRepository clientRegistrationRepository;
   @Autowired private OAuthUserInfoServiceHelper userInfoServiceHelper;
+  @Autowired private UserInfoMapping userInfoMapping;
 
   @Autowired
   private OAuth2AccessTokenResponseClient<OAuth2AuthorizationCodeGrantRequest> tokenResponseClient;
@@ -70,7 +69,6 @@ public class OAuth2SsoConfig {
   // ManagedDeliverySchemaEndpointConfiguration#schemaSecurityFilterChain should go first
   @Order(3)
   SecurityFilterChain securityFilterChain(HttpSecurity httpSecurity) throws Exception {
-    defaultCookieSerializer.setSameSite(null);
     authConfig.configure(httpSecurity);
     String registrationId = getFirstRegistrationId();
     HttpSessionRequestCache requestCache = new HttpSessionRequestCache();
@@ -108,14 +106,19 @@ public class OAuth2SsoConfig {
       ExternalAuthTokenFilterConfigurationProperties.Jwt jwt =
           externalAuthTokenFilterProperties.getJwt();
       JwtDecoder jwtDecoder = null;
+      String jwtUsernameClaim = null;
       if (jwt.isEnabled()) {
         jwtDecoder = ExternalJwtDecoderFactory.create(jwt);
+        // A validated JWT must carry this claim to identify the user; otherwise the filter rejects
+        // it instead of attempting a Fiat login with a null username.
+        jwtUsernameClaim = userInfoMapping.getUsername();
         log.info(
             "ExternalAuthTokenFilter validates JWT bearer tokens from issuer {} for audiences {} "
-                + "(user-info fallback: {})",
+                + "(user-info fallback: {}, username claim: {})",
             jwt.getIssuerUri(),
             jwt.getAudiences(),
-            jwt.isUserInfoFallback());
+            jwt.isUserInfoFallback(),
+            jwtUsernameClaim);
       }
       ExternalAuthTokenFilter externalAuthTokenFilter =
           new ExternalAuthTokenFilter(
@@ -124,7 +127,8 @@ public class OAuth2SsoConfig {
               registrationId,
               restTemplate,
               jwtDecoder,
-              jwt.isUserInfoFallback());
+              jwt.isUserInfoFallback(),
+              jwtUsernameClaim);
       httpSecurity.addFilterBefore(externalAuthTokenFilter, OAuth2LoginAuthenticationFilter.class);
     }
 
