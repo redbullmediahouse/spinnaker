@@ -3,7 +3,12 @@ run-name: Fork build ${{ inputs.ref }}${{ inputs.dry-run && ' (dry run)' || '' }
 
 # Builds the eight services we run (clouddriver, deck, echo, front50, gate,
 # igor, orca, rosco) from a branch or tag of this fork and publishes them to
-# Google Artifact Registry as <upstream-version>-rb.<n>. DPSCPM-662.
+# Google Artifact Registry. DPSCPM-662.
+#
+# Tags:
+#   rb/<version>, replay/<version>  ->  <version>-rb.<n>  (releases; n counts up per version)
+#   any other ref, e.g. main        ->  <ref>-<short sha> (snapshots, e.g. to try main in
+#                                       staging; never looks like a release)
 #
 # This file lives on main only. rb/* and replay/* branches stay upstream plus
 # our patches and carry no CI files, so the workflow always runs from main and
@@ -19,10 +24,10 @@ on:
         required: true
         type: string
       upstream-version:
-        description: Upstream version for the image tag. Taken from the ref (rb/<version> or replay/<version>) if empty.
+        description: Upstream version for the image tag, only for rb/* and replay/* refs. Taken from the ref (rb/<version> or replay/<version>) if empty.
         type: string
       dry-run:
-        description: Build the images but do not push them and do not talk to GAR (tag ends in -rb.dryrun)
+        description: Build the images but do not push them and do not talk to GAR (release tags end in -rb.dryrun)
         type: boolean
         default: false
 
@@ -63,40 +68,64 @@ jobs:
           VERSION_INPUT: ${{ inputs.upstream-version }}
         run: |
           set -euo pipefail
-          version="$VERSION_INPUT"
-          if [[ -z "$version" ]]; then
-            if [[ "$REF" =~ ^(rb|replay)/([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-              version="${BASH_REMATCH[2]}"
-            else
-              echo "::error::Cannot derive the upstream version from ref '$REF'. Use rb/<version>, replay/<version>, or set upstream-version."
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+          # Only rb/* and replay/* refs are releases and get <version>-rb.<n>.
+          # Everything else (main, a feature branch, a tag) is a snapshot and
+          # gets <ref>-<short sha>, which cannot be mistaken for a release.
+          if [[ "$REF" == rb/* || "$REF" == replay/* ]]; then
+            version="$VERSION_INPUT"
+            if [[ -z "$version" ]]; then
+              if [[ "$REF" =~ ^(rb|replay)/([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+                version="${BASH_REMATCH[2]}"
+              else
+                echo "::error::Cannot derive the upstream version from ref '$REF'. Use rb/<version>, replay/<version>, or set upstream-version."
+                exit 1
+              fi
+            fi
+            if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Upstream version '$version' is not <major>.<minor>.<patch>."
               exit 1
             fi
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+          else
+            if [[ -n "$VERSION_INPUT" ]]; then
+              echo "::error::upstream-version only applies to rb/* and replay/* refs. A build of '$REF' is tagged <ref>-<short sha>."
+              exit 1
+            fi
+            # Docker tags allow [A-Za-z0-9_.-], max 128 characters, no leading . or -.
+            slug=$(printf '%s' "$REF" | tr -c 'A-Za-z0-9_.-' '-' | sed 's/^[.-]*//' | cut -c1-60)
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "snapshot-tag=${slug}-${sha:0:8}" >> "$GITHUB_OUTPUT"
           fi
-          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Upstream version '$version' is not <major>.<minor>.<patch>."
-            exit 1
-          fi
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      # Only release refs need GAR here, to find the next <n>.
       - name: Authenticate to Google Cloud
-        if: ${{ !inputs.dry-run }}
+        if: ${{ !inputs.dry-run && steps.resolve.outputs.release == 'true' }}
         uses: google-github-actions/auth@v3
         with:
           workload_identity_provider: ${{ env.WIF_PROVIDER }}
           service_account: ${{ env.WIF_SERVICE_ACCOUNT }}
 
       - name: Set up gcloud
-        if: ${{ !inputs.dry-run }}
+        if: ${{ !inputs.dry-run && steps.resolve.outputs.release == 'true' }}
         uses: google-github-actions/setup-gcloud@v3
 
-      - name: Pick the next build number
+      - name: Pick the image tag
         id: tag
         env:
+          RELEASE: ${{ steps.resolve.outputs.release }}
           VERSION: ${{ steps.resolve.outputs.version }}
+          SNAPSHOT_TAG: ${{ steps.resolve.outputs.snapshot-tag }}
           DRY_RUN: ${{ inputs.dry-run }}
         run: |
           set -euo pipefail
+          if [[ "$RELEASE" != "true" ]]; then
+            echo "tag=${SNAPSHOT_TAG}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ "$DRY_RUN" == "true" ]]; then
             echo "tag=${VERSION}-rb.dryrun" >> "$GITHUB_OUTPUT"
             exit 0
