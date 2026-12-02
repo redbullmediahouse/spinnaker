@@ -6,8 +6,8 @@ patches. Epic: DPSCPM-661. This file is the only documentation of the fork; the 
 
 ## The short version
 
-* Every release we run is an `rb/<version>` branch: the upstream tag `spinnaker-release-<version>` plus one commit per
-  patch. Every patch has an upstream PR, linked in its commit message.
+* Every release we run is an `rb/<version>` branch: the upstream tag `spinnaker-release-<version>` plus our patches
+  as commits. Every patch has an upstream PR, linked in its commit message.
 * A scheduled workflow (`fork-replay`) moves the patches onto each new upstream release, opens a PR, builds the images
   and merges the PR when the build is green.
 * Images go to Google Artifact Registry as `<version>-rb.<n>`. They reach staging and production only when someone
@@ -29,12 +29,14 @@ ref they build.
 
 ## Patches
 
-* One commit per patch, on top of the upstream tag.
-* The commit message ends with a line `Upstream: https://github.com/spinnaker/spinnaker/pull/<n>` (several lines
-  if one patch covers several PRs). The replay reads it: if the PR is merged **and** the new tag contains a commit
-  with that PR's title followed by `(#<n>)`, the patch is dropped as already shipped. A patch without that line is
-  always kept.
-* No patch without an upstream PR. If it is a fix we need, send it upstream first (or at the same time).
+* A patch is one or more commits on top of the upstream tag. Keep the commits of a PR as they are; no squashing.
+* Put the link of the upstream PR into the commit message as plain text (for example `see
+  https://github.com/spinnaker/spinnaker/pull/8486`). It is for people: nothing reads it, and no check enforces it.
+* Rule, kept by review: no patch without an upstream PR. If it is a fix we need, send it upstream first (or at the
+  same time).
+* The replay needs no marker to know what upstream already shipped. It cherry-picks every commit onto the new tag
+  and a commit whose change is already there comes out empty and is dropped. If upstream shipped the change with
+  edits, the pick conflicts and a person decides (see Recipes).
 
 ## Images and tags
 
@@ -62,7 +64,8 @@ built commit; `rb/*` PRs need that status to be green.
 Weekdays at about 07:00 CET (and on demand: **Actions → Fork replay**, inputs `version` and `dry-run`).
 
 1. Finds the first upstream release newer than the highest `rb/*` branch. None: it stops.
-2. Replays that branch's patches onto the new tag in a local branch, dropping shipped patches (see Patches).
+2. Cherry-picks that branch's commits onto the new tag in a local branch (`git cherry-pick --empty=drop`). Commits
+   whose change upstream already shipped come out empty and drop out.
 3. If every patch applies: pushes `rb/<new>` (the bare tag) and `replay/<new>`, opens the PR `replay/<new>` →
    `rb/<new>`, starts `fork-build` for `replay/<new>` and turns on auto-merge (merge commit).
 4. When `fork-build` is green, GitHub merges the PR. A failed build leaves it open.
@@ -86,20 +89,23 @@ services.
 
 **A new bug fix of our own**
 1. Open the PR upstream (or find the existing one).
-2. Branch from the newest `rb/<version>`, commit the fix with an `Upstream: <PR url>` line.
+2. Branch from the newest `rb/<version>`, commit the fix with the upstream PR link in the message.
 3. Open a PR into that `rb/<version>`; run `fork-build` for your branch (it posts the required status).
    A human reviews and merges it (merge commit or rebase). Auto-merge is only for replay PRs.
 4. Build `rb/<version>` again (`<version>-rb.<n+1>`) and pin it.
 
 **Take an upstream PR we need before it is released**
-Same as a bug fix: cherry-pick the upstream commits onto a branch from `rb/<version>` (`git cherry-pick -x`), add the
-`Upstream:` line, PR into `rb/<version>`.
+Same as a bug fix: cherry-pick the upstream commits onto a branch from `rb/<version>` (`git cherry-pick -x`), put the
+upstream PR link into the message, PR into `rb/<version>`.
 
 **A new upstream release came out** Nothing to do until the replay PR has merged. Then check the PR's lists of patches
 kept and dropped, build `rb/<version>` if you want a tag that matches the branch (not required, see FAQ), and pin it.
 
-**The replay failed with a conflict** The run names the commit. Resolve it by hand on a `replay/<version>` branch
-cut from the new tag, with the earlier patches picked in the same order, and open the PR into `rb/<version>`. If you
+**The replay failed with a conflict** The run names the commit. Usual cause: upstream shipped our change, but with
+edits. Look at the upstream release: if it has the change, we drop our commit; if not, resolve the conflict. Do it on
+a `replay/<version>` branch cut from the new tag, with the earlier commits picked in the same order (skip the dropped
+one), and open the PR into `rb/<version>`. The replay itself keeps failing every weekday until `rb/<version>`
+exists. If you
 cannot create `rb/<version>` yourself, ask the cloud platform team: only the bot may create `rb/*` (unverified
 whether a normal push of a new `rb/*` branch is also blocked by the ruleset).
 
