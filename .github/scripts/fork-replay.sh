@@ -169,4 +169,13 @@ git push --quiet origin "replay/$new"
 gh pr create --repo "$REPO" --base "rb/$new" --head "replay/$new" \
   --title "Replay patches onto spinnaker-release-$new" --body-file "$WORK/pr-body.md"
 gh workflow run fork-build.yml --repo "$REPO" --ref main -f "ref=replay/$new"
-summary "Pushed rb/$new and replay/$new, opened the PR and started fork-build for replay/$new."
+# Merge commit, never squash: the patches must stay separate commits for the next replay. GitHub merges the PR once
+# the required fork-build status is green; a failed build leaves it open. Only this PR gets auto-merge, bug-fix PRs
+# are merged by a human. If the repository does not allow auto-merge yet, the PR just stays open.
+if gh pr merge "replay/$new" --repo "$REPO" --auto --merge; then
+  merge_note="Auto-merge is on: it merges when fork-build is green."
+else
+  merge_note="Could not enable auto-merge (repository setting allow_auto_merge?); merge the PR by hand."
+  echo "::warning::$merge_note"
+fi
+summary "Pushed rb/$new and replay/$new, opened the PR and started fork-build for replay/$new. $merge_note"
