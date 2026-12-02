@@ -1,0 +1,18 @@
+# Trust policy for the scheduled replay workflow (.github/workflows/fork-replay.yml), DPSCPM-664.
+# Exchanged through redbullmediahouse/github-sts-action for a token of the cloud-platform-bot GitHub App.
+# Only runs of this repository on main qualify: the workflow lives on main only.
+issuer: "https://token.actions.githubusercontent.com"
+subject: "repo:redbullmediahouse/spinnaker:ref:refs/heads/main"
+audience: "cloud-platform-bot.eu-central-1.ps-production.redbullaws.com"
+
+# contents: push rb/<version> and replay/<version>
+# pull_requests: open the replay pull request
+# actions: start fork-build and disable upstream workflows that appear on the fork
+#
+# Not requested: workflows. Pushing commits that add or change files under .github/workflows needs it. If the
+# first run fails with "refusing to allow a GitHub App to create or update workflow", add it here and to the
+# app's permissions.
+permissions:
+  contents: write
+  pull_requests: write
+  actions: write

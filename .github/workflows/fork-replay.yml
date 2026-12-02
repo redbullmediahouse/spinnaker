@@ -1,0 +1,85 @@
+name: Fork replay
+run-name: Fork replay${{ inputs.version && format(' {0}', inputs.version) || '' }}${{ inputs.dry-run && ' (dry run)' || '' }}
+
+# Moves our patch stack onto each new upstream release (DPSCPM-664): finds the next upstream tag
+# spinnaker-release-<version> without an rb/<version> branch, pushes rb/<version> at the bare tag, replays the
+# patches of the previous rb branch onto replay/<version>, opens the PR replay/<version> -> rb/<version> and
+# starts fork-build for it. A conflict fails the run and names the commit. Logic: .github/scripts/fork-replay.sh.
+#
+# Lives on main only. Authenticates with GitHub STS (trust policy .github/repo-policies/spinnaker-replay.sts.yaml);
+# the bot token is the only credential used, it is also what may create rb/* (ruleset bypass).
+
+on:
+  schedule:
+    - cron: "7 6 * * 1-5" # weekdays about 07:00 CET
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Upstream version to replay onto, e.g. 2026.4.3. Empty means the next one after the newest rb/* branch.
+        type: string
+      dry-run:
+        description: Replay locally and report, but push nothing
+        type: boolean
+        default: false
+
+concurrency:
+  group: fork-replay
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Get a token from the cloud platform bot
+        id: sts
+        uses: redbullmediahouse/github-sts-action@v1
+        with:
+          scope: ${{ github.repository }}
+          identity: spinnaker-replay
+
+      - name: Check out main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 1
+          token: ${{ steps.sts.outputs.token }}
+
+      - name: Replay patches onto the next upstream release
+        env:
+          GH_TOKEN: ${{ steps.sts.outputs.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: bash .github/scripts/fork-replay.sh
+
+      # Upstream may add workflow files with a new tag, and a new workflow can start out enabled. Only our own
+      # may run on the fork. Runs even if the replay failed.
+      - name: Keep only our own workflows enabled
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ steps.sts.outputs.token }}
+          REPO: ${{ github.repository }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/actions/workflows" --paginate \
+            --jq '.workflows[] | select(.state == "active") | select(.path != ".github/workflows/fork-build.yml" and .path != ".github/workflows/fork-replay.yml") | "\(.id) \(.path)"' \
+            > "$RUNNER_TEMP/unexpected-workflows"
+          if [[ ! -s "$RUNNER_TEMP/unexpected-workflows" ]]; then
+            echo "Only our own workflows are enabled." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          while read -r id path; do
+            if [[ "$DRY_RUN" == "true" ]]; then
+              echo "Dry run: would disable $path ($id)" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              gh api -X PUT "repos/$REPO/actions/workflows/$id/disable"
+              echo "Disabled upstream workflow $path ($id)" | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+          done < "$RUNNER_TEMP/unexpected-workflows"
