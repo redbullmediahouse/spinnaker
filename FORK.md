@@ -105,9 +105,8 @@ kept and dropped, build `rb/<version>` if you want a tag that matches the branch
 edits. Look at the upstream release: if it has the change, we drop our commit; if not, resolve the conflict. Do it on
 a `replay/<version>` branch cut from the new tag, with the earlier commits picked in the same order (skip the dropped
 one), and open the PR into `rb/<version>`. The replay itself keeps failing every weekday until `rb/<version>`
-exists. If you
-cannot create `rb/<version>` yourself, ask the cloud platform team: only the bot may create `rb/*` (unverified
-whether a normal push of a new `rb/*` branch is also blocked by the ruleset).
+exists. If you cannot create `rb/<version>` yourself, ask the cloud platform team: the bot may bypass the ruleset
+(unverified whether a normal push of a new `rb/*` branch is also blocked by it).
 
 ## FAQ
 
