@@ -1,0 +1,128 @@
+name: Fork test
+run-name: Fork test ${{ github.event_name == 'pull_request' && format('PR {0}', github.event.pull_request.number) || inputs.ref }}
+
+# Runs the tests of the services a change touches, the same Gradle task upstream's own pull request workflows run
+# (`:<service>:build`, which includes the tests and the code style checks). DPSCPM-661.
+#
+# Meant to run on every pull request into rb/*. rb/* branches carry no CI files of ours, so this is not started by a
+# trigger on those branches: a "require workflows to pass" rule of a ruleset points at this file on main. By hand:
+#   gh workflow run fork-test.yml --repo redbullmediahouse/spinnaker --ref main -f ref=<branch> -f services=echo,gate
+#
+# Services: taken from the files of the pull request. A change that stays inside service directories tests only those
+# services; a change anywhere else (kork, fiat, gradle, root files) tests all eight. Not covered, on purpose: the
+# container integration tests and the services we do not run (fiat, keel, kayenta).
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or tag to test, e.g. rb/2026.4.3 or a patch branch
+        required: true
+        type: string
+      services:
+        description: Comma-separated services, or "all"
+        required: true
+        default: all
+        type: string
+
+concurrency:
+  group: fork-test-${{ github.event.pull_request.number || inputs.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      services: ${{ steps.pick.outputs.services }}
+    steps:
+      - name: Pick the services
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          INPUT_SERVICES: ${{ inputs.services }}
+        run: |
+          set -euo pipefail
+          all='["clouddriver","deck","echo","front50","gate","igor","orca","rosco"]'
+          if [[ -z "$PR" ]]; then
+            if [[ "$INPUT_SERVICES" == "all" ]]; then
+              services="$all"
+            else
+              services=$(printf '%s' "$INPUT_SERVICES" | tr ',' '\n' | sed 's/ //g; /^$/d' | jq -R . | jq -sc .)
+              # Only the eight we run.
+              services=$(jq -nc --argjson s "$services" --argjson a "$all" '$s | map(select(. as $x | $a | index($x)))')
+            fi
+          else
+            gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename' > "$RUNNER_TEMP/files"
+            if [[ ! -s "$RUNNER_TEMP/files" ]]; then
+              services='[]'
+            else
+              # Top-level directory of every file. A file in the root has no directory and counts as "other".
+              tops=$(awk -F/ 'NF>1{print $1; next} {print "."}' "$RUNNER_TEMP/files" | sort -u)
+              services=$(printf '%s\n' "$tops" | jq -R . | jq -sc --argjson a "$all" \
+                'if all(.[]; . as $x | $a | index($x)) then . else $a end')
+            fi
+          fi
+          echo "services=$services" >> "$GITHUB_OUTPUT"
+          echo "Testing: $services" >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    needs: plan
+    if: ${{ needs.plan.outputs.services != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.plan.outputs.services) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: |
+            25
+          distribution: zulu
+          cache: gradle
+
+      - name: Set up Node and pnpm
+        if: matrix.service == 'deck'
+        uses: ./.github/actions/setup-node
+        with:
+          project: deck
+
+      - name: Test the service
+        env:
+          SERVICE: ${{ matrix.service }}
+          GRADLE_OPTS: -Xmx4g -Xms4g
+        run: |
+          set -euo pipefail
+          # Same workaround as upstream's pull request build: GitHub's DNS rebinding protection breaks some tests.
+          sudo sh -c 'echo "nameserver 1.1.1.1" > /etc/resolv.conf'
+          ./gradlew -Dorg.gradle.daemon=false --build-cache --stacktrace ":${SERVICE}:build"
+
+  # One result for the pull request, whichever services were picked (none is a pass).
+  result:
+    needs: [plan, test]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report
+        env:
+          PLAN: ${{ needs.plan.result }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          echo "plan: $PLAN, test: $TEST" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$PLAN" == "success" && ( "$TEST" == "success" || "$TEST" == "skipped" ) ]]

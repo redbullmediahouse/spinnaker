@@ -59,6 +59,24 @@ gh workflow run fork-build.yml --repo redbullmediahouse/spinnaker --ref main -f 
 Use `-f dry-run=true` to build without pushing. When it finishes it posts the commit status `fork-build` on the
 built commit; `rb/*` PRs need that status to be green.
 
+## Tests: `fork-test`
+
+`fork-test` runs `./gradlew :<service>:build` (tests and code style checks, the task upstream's own pull request
+workflows run) for the services a pull request touches. A change that stays inside service directories tests only
+those services; a change anywhere else (kork, fiat, gradle, root files) tests all eight. Container integration tests
+are not run.
+
+It is meant to run on **every pull request into `rb/*`**. Since `rb/*` carries no CI files, it is not triggered
+from those branches: a ruleset rule "require workflows to pass" points at `fork-test.yml` on `main`. By hand, for a
+branch or tag (`services` is a comma-separated list or `all`):
+
+```bash
+gh workflow run fork-test.yml --repo redbullmediahouse/spinnaker --ref main -f ref=<branch> -f services=echo,gate
+```
+
+Running Gradle locally: it fails inside a git worktree (the code style plugin writes a hook into `.git/hooks`, and in a
+worktree `.git` is a file). Use a regular clone, for example `git clone --local <repo> <dir>` and fetch your branch.
+
 ## What runs by itself: `fork-replay`
 
 Weekdays at about 07:00 CET (and on demand: **Actions → Fork replay**, inputs `version` and `dry-run`).
@@ -73,7 +91,7 @@ Weekdays at about 07:00 CET (and on demand: **Actions → Fork replay**, inputs 
 
 It never force-pushes. It authenticates through the cloud platform bot (GitHub STS, trust policy
 `.github/repo-policies/spinnaker-replay.sts.yaml`); that token is also what may create `rb/*` branches. It also
-disables any upstream workflow that shows up on the fork, so only `fork-build` and `fork-replay` run.
+disables any upstream workflow that shows up on the fork, so only `fork-build`, `fork-test` and `fork-replay` run.
 
 ## Deploying
 

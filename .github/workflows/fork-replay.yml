@@ -89,7 +89,7 @@ jobs:
         run: |
           set -euo pipefail
           gh api "repos/$REPO/actions/workflows" --paginate \
-            --jq '.workflows[] | select(.state == "active") | select(.path != ".github/workflows/fork-build.yml" and .path != ".github/workflows/fork-replay.yml") | "\(.id) \(.path)"' \
+            --jq '.workflows[] | select(.state == "active") | select(.path != ".github/workflows/fork-build.yml" and .path != ".github/workflows/fork-test.yml" and .path != ".github/workflows/fork-replay.yml") | "\(.id) \(.path)"' \
             > "$RUNNER_TEMP/unexpected-workflows"
           if [[ ! -s "$RUNNER_TEMP/unexpected-workflows" ]]; then
             echo "Only our own workflows are enabled." | tee -a "$GITHUB_STEP_SUMMARY"
