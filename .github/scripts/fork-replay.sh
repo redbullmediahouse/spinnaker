@@ -2,8 +2,9 @@
 # Moves our patch stack onto the next upstream release (DPSCPM-664). Runs from main of the fork.
 #
 # 1. Find the first upstream tag spinnaker-release-<v> that is newer than the highest rb/<v> branch.
-# 2. Replay the patches of that previous rb branch onto the tag in a local branch replay/<v>. A patch is
-#    skipped when every upstream PR it names is already in the new tag, and empty picks are dropped.
+# 2. Replay the patches of that previous rb branch onto the tag in a local branch replay/<v> with
+#    git cherry-pick --empty=drop: a change upstream already shipped is empty on the new tag and drops out.
+#    Nothing else decides what to keep; commit messages are not read.
 # 3. Only if every pick applies: push rb/<v> (the bare tag, the PR base) and replay/<v>, open the PR
 #    replay/<v> -> rb/<v> and start the build. A conflict fails the run and names the commit; nothing is pushed,
 #    so the next run tries the same version again.
@@ -19,7 +20,6 @@ REPO="${REPO:?REPO is required}"
 DRY_RUN="${DRY_RUN:-false}"
 VERSION="${VERSION:-}"
 UPSTREAM_URL="${UPSTREAM_URL:-https://github.com/spinnaker/spinnaker.git}"
-UPSTREAM_REPO="${UPSTREAM_REPO:-spinnaker/spinnaker}"
 SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -79,72 +79,45 @@ git fetch --quiet --no-tags --filter=blob:none origin "+refs/heads/rb/$base:refs
 git merge-base --is-ancestor "$old_tag" "refs/remotes/origin/rb/$base" \
   || fail "rb/$base is not based on spinnaker-release-$base."
 
-git log --format=%s "$new_tag" > "$WORK/new-tag-subjects"
-
-# A PR counts as released when upstream merged it AND the new tag has a commit with the PR's own title followed by
-# " (#N)" (squash merge, backports add " (#M)" after it). The title check matters: the monorepo history contains
-# commits of the old per-service repositories, so a bare "(#N)" can be a different, unrelated PR with the same
-# number. Anything uncertain (API error, PR not merged, no matching commit) counts as not released, so the patch is
-# kept and a human sees it in the PR.
-pr_released() {
-  local n="$1" title
-  title="$(gh api "repos/$UPSTREAM_REPO/pulls/$n" --jq 'select(.merged_at != null) | .title' 2>/dev/null || true)"
-  [[ -n "$title" ]] || return 1
-  grep -qF -- "$title (#$n)" "$WORK/new-tag-subjects"
-}
-
-# --- 3. Decide per patch ----------------------------------------------------------------------------------
+# --- 3. Replay locally ------------------------------------------------------------------------------------
+# One cherry-pick per commit of the old stack, oldest first. --empty=drop: a commit whose change the new tag already
+# has comes out empty and is dropped. A conflict (for example upstream shipped our change with edits) stops the run.
+git checkout --quiet -B "replay/$new" "$new_tag"
 : > "$WORK/kept"
 : > "$WORK/dropped"
 while read -r sha; do
   subject="$(git log -1 --format=%s "$sha")"
-  prs="$(git log -1 --format=%B "$sha" | grep -E '^Upstream:' | grep -oE 'pull/[0-9]+' | sed 's|pull/||' | sort -un || true)"
-  if [[ -z "$prs" ]]; then
-    printf '%s\t%s\tno upstream PR named in the message\n' "$sha" "$subject" >> "$WORK/kept"
-    continue
-  fi
-  released=true
-  for n in $prs; do
-    pr_released "$n" || released=false
-  done
-  if [[ "$released" == true ]]; then
-    printf '%s\t%s\talready in spinnaker-release-%s (PR %s)\n' "$sha" "$subject" "$new" "$(echo $prs | sed 's/ /, #/g; s/^/#/')" >> "$WORK/dropped"
-  else
-    printf '%s\t%s\tupstream PR %s not released yet\n' "$sha" "$subject" "$(echo $prs | sed 's/ /, #/g; s/^/#/')" >> "$WORK/kept"
-  fi
-done < <(git rev-list --reverse --no-merges "$old_tag..refs/remotes/origin/rb/$base")
-
-# --- 4. Replay locally ------------------------------------------------------------------------------------
-git checkout --quiet -B "replay/$new" "$new_tag"
-while IFS=$'\t' read -r sha subject why; do
-  [[ -n "$sha" ]] || continue
+  before="$(git rev-parse HEAD)"
   if ! git cherry-pick -x --empty=drop "$sha" >/dev/null 2>&1; then
     git cherry-pick --abort >/dev/null 2>&1 || true
     fail "Conflict while replaying ${sha:0:10} \"$subject\" onto spinnaker-release-$new. Nothing was pushed."
   fi
-done < "$WORK/kept"
+  if [[ "$(git rev-parse HEAD)" == "$before" ]]; then
+    printf '%s\t%s\n' "$sha" "$subject" >> "$WORK/dropped"
+  else
+    printf '%s\t%s\n' "$sha" "$subject" >> "$WORK/kept"
+  fi
+done < <(git rev-list --reverse --no-merges "$old_tag..refs/remotes/origin/rb/$base")
 ahead="$(git rev-list --count "$new_tag..HEAD")"
 
-# What is left after empty picks were dropped.
 {
   echo "Replay of rb/$base onto upstream spinnaker-release-$new (DPSCPM-664)."
   echo
   echo "Patches kept ($ahead commits on top of the tag):"
   if [[ -s "$WORK/kept" ]]; then
-    while IFS=$'\t' read -r sha subject why; do echo "- ${sha:0:10} $subject ($why)"; done < "$WORK/kept"
+    while IFS=$'\t' read -r sha subject; do echo "- ${sha:0:10} $subject"; done < "$WORK/kept"
   else
     echo "- none"
   fi
   echo
-  echo "Patches dropped:"
+  echo "Patches dropped (empty on the new tag, so upstream already has the change):"
   if [[ -s "$WORK/dropped" ]]; then
-    while IFS=$'\t' read -r sha subject why; do echo "- ${sha:0:10} $subject ($why)"; done < "$WORK/dropped"
+    while IFS=$'\t' read -r sha subject; do echo "- ${sha:0:10} $subject"; done < "$WORK/dropped"
   else
     echo "- none"
   fi
   echo
-  echo "Kept patches that turned out empty on the new tag are dropped by the pick itself, so the commit count above"
-  echo "can be lower than the kept list. The build for this branch is started by the workflow."
+  echo "The build for this branch is started by the workflow; the PR merges when it is green."
 } > "$WORK/pr-body.md"
 cat "$WORK/pr-body.md" >> "$SUMMARY"
 
