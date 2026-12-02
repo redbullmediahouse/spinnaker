@@ -1,8 +1,12 @@
 # Trust policy for the scheduled replay workflow (.github/workflows/fork-replay.yml), DPSCPM-664.
 # Exchanged through redbullmediahouse/github-sts-action for a token of the cloud-platform-bot GitHub App.
 # Only runs of this repository on main qualify: the workflow lives on main only.
+#
+# The subject of this organization's tokens carries the immutable ids (the bot's error for the first run showed
+# "repo:redbullmediahouse@7851016/spinnaker@1479351887:ref:refs/heads/main"): organization 7851016, repository
+# 1479351887. That also means a deleted and recreated repository of the same name does not match.
 issuer: "https://token.actions.githubusercontent.com"
-subject: "repo:redbullmediahouse/spinnaker:ref:refs/heads/main"
+subject: "repo:redbullmediahouse@7851016/spinnaker@1479351887:ref:refs/heads/main"
 audience: "cloud-platform-bot.eu-central-1.ps-production.redbullaws.com"
 
 # contents: push rb/<version> and replay/<version>
