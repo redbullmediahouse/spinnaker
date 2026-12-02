@@ -36,12 +36,27 @@ jobs:
       contents: read
       id-token: write
     steps:
+      # Same exchange as redbullmediahouse/github-sts-action, done inline: that action repository is internal, and a
+      # public repository cannot use actions of internal ones ("Unable to resolve action").
       - name: Get a token from the cloud platform bot
         id: sts
-        uses: redbullmediahouse/github-sts-action@v1
-        with:
-          scope: ${{ github.repository }}
-          identity: spinnaker-replay
+        env:
+          STS_DOMAIN: cloud-platform-bot.eu-central-1.ps-production.redbullaws.com
+          STS_IDENTITY: spinnaker-replay
+        run: |
+          set -euo pipefail
+          oidc="$(curl -sS --fail -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$STS_DOMAIN" | jq -r '.value')"
+          echo "::add-mask::$oidc"
+          response="$(curl -sS --fail-with-body -X POST -H "Authorization: Bearer $oidc" \
+            "https://$STS_DOMAIN/sts/exchange?scope=$GITHUB_REPOSITORY&identity=$STS_IDENTITY")"
+          token="$(jq -r '.token // empty' <<< "$response")"
+          if [[ -z "$token" ]]; then
+            echo "::error::The STS exchange returned no token."
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
 
       - name: Check out main
         uses: actions/checkout@v7
@@ -83,3 +98,13 @@ jobs:
               echo "Disabled upstream workflow $path ($id)" | tee -a "$GITHUB_STEP_SUMMARY"
             fi
           done < "$RUNNER_TEMP/unexpected-workflows"
+
+      # The installation token lives for an hour; do not leave it around.
+      - name: Revoke the bot token
+        if: ${{ always() && steps.sts.outputs.token != '' }}
+        continue-on-error: true
+        env:
+          TOKEN: ${{ steps.sts.outputs.token }}
+        run: |
+          curl -sS -X DELETE -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+            https://api.github.com/installation/token
