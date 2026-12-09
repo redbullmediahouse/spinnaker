@@ -47,7 +47,7 @@ older than 90 days).
 | Built from | Tag | Meaning |
 |---|---|---|
 | `rb/<version>` or `replay/<version>` | `<version>-rb.<n>` | A release. `n` counts up per version, starting at 1. |
-| any other ref (`main`, a feature branch) | `<ref>-<short sha>` | A snapshot to try something out. Never looks like a release. |
+| any other ref (`main`, a feature branch) | `<base>-snap.<ref>.g<short sha>` | A snapshot to try something out. Never looks like a release (no `-rb.<n>`), but is valid semver: the services parse their own version when plugins load and do not start with a tag like `main-<sha>`. `<base>` is the newest `rb/<version>`, or the `snapshot-base` input. Characters other than letters, digits and `-` in the ref become `-`. |
 
 `fork-build` builds all eight services for one ref and publishes them under the same tag. Run it with
 **Actions → Fork build → Run workflow**, or:
@@ -135,8 +135,8 @@ of `rb/<version>` gives `<version>-rb.2`, whose image label points at a commit o
 **What if a replay PR stays open?** The next replay starts from the newest `rb/*` branch, which is then the bare
 tag, and silently loses the patches. Merge or close-and-fix it before the next upstream release.
 
-**Can I build `main` and try it in staging?** Yes: `fork-build` with `ref=main` gives `main-<short sha>`. Pin that in
-the staging overlay only.
+**Can I build `main` and try it in staging?** Yes: `fork-build` with `ref=main` gives `<newest rb version>-snap.main.g<short sha>`, for example
+`2026.4.3-snap.main.g6d727262`. Pin that in the staging overlay only.
 
 **Why are `rb/*` PRs allowed without review?** The ruleset requires only the green `fork-build` status, so auto-merge
 works for replays. Bug-fix PRs should still get a human review before they merge.
