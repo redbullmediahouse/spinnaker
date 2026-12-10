@@ -7,8 +7,11 @@ run-name: Fork build ${{ inputs.ref }}${{ inputs.dry-run && ' (dry run)' || '' }
 #
 # Tags:
 #   rb/<version>, replay/<version>  ->  <version>-rb.<n>  (releases; n counts up per version)
-#   any other ref, e.g. main        ->  <ref>-<short sha> (snapshots, e.g. to try main in
-#                                       staging; never looks like a release)
+#   any other ref, e.g. main        ->  <base>-snap.<ref>.g<short sha> (snapshots, e.g. to try
+#                                       main in staging; never looks like a release). <base> is the
+#                                       newest rb/<version> unless snapshot-base is set. The tag is
+#                                       valid semver because the services parse their own version
+#                                       when plugins are loaded and fail to start otherwise.
 #
 # This file lives on main only. rb/* and replay/* branches stay upstream plus
 # our patches and carry no CI files, so the workflow always runs from main and
@@ -25,6 +28,9 @@ on:
         type: string
       upstream-version:
         description: Upstream version for the image tag, only for rb/* and replay/* refs. Taken from the ref (rb/<version> or replay/<version>) if empty.
+        type: string
+      snapshot-base:
+        description: <major>.<minor>.<patch> the snapshot tag starts with, only for refs that are not rb/* or replay/*. The newest rb/<version> branch if empty.
         type: string
       dry-run:
         description: Build the images but do not push them and do not talk to GAR (release tags end in -rb.dryrun)
@@ -66,6 +72,7 @@ jobs:
         env:
           REF: ${{ inputs.ref }}
           VERSION_INPUT: ${{ inputs.upstream-version }}
+          SNAPSHOT_BASE: ${{ inputs.snapshot-base }}
         run: |
           set -euo pipefail
           sha=$(git rev-parse HEAD)
@@ -73,7 +80,9 @@ jobs:
 
           # Only rb/* and replay/* refs are releases and get <version>-rb.<n>.
           # Everything else (main, a feature branch, a tag) is a snapshot and
-          # gets <ref>-<short sha>, which cannot be mistaken for a release.
+          # gets <base>-snap.<ref>.g<short sha>, which cannot be mistaken for a
+          # release (no -rb.<n>) but is still semver: the services parse their
+          # own version when plugins load and do not start with anything else.
           if [[ "$REF" == rb/* || "$REF" == replay/* ]]; then
             version="$VERSION_INPUT"
             if [[ -z "$version" ]]; then
@@ -92,13 +101,32 @@ jobs:
             echo "version=$version" >> "$GITHUB_OUTPUT"
           else
             if [[ -n "$VERSION_INPUT" ]]; then
-              echo "::error::upstream-version only applies to rb/* and replay/* refs. A build of '$REF' is tagged <ref>-<short sha>."
+              echo "::error::upstream-version only applies to rb/* and replay/* refs. A build of '$REF' is tagged <base>-snap.<ref>.g<short sha>; use snapshot-base to change <base>."
               exit 1
             fi
-            # Docker tags allow [A-Za-z0-9_.-], max 128 characters, no leading . or -.
-            slug=$(printf '%s' "$REF" | tr -c 'A-Za-z0-9_.-' '-' | sed 's/^[.-]*//' | cut -c1-60)
+            base="$SNAPSHOT_BASE"
+            if [[ -z "$base" ]]; then
+              base=$(git ls-remote --heads origin 'refs/heads/rb/*' | sed -nE 's|.*refs/heads/rb/([0-9]+\.[0-9]+\.[0-9]+)$|\1|p' | sort -V | tail -1)
+            fi
+            if ! [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Snapshot base '$base' is not <major>.<minor>.<patch>. Set snapshot-base."
+              exit 1
+            fi
+            # One semver prerelease identifier: [0-9A-Za-z-] only (no dots), and not
+            # all digits (a leading zero would be invalid). Docker tags allow
+            # [A-Za-z0-9_.-], max 128 characters.
+            slug=$(printf '%s' "$REF" | tr -c 'A-Za-z0-9-' '-' | cut -c1-60)
+            [[ -n "$slug" ]] || slug=ref
+            [[ "$slug" =~ ^[0-9]+$ ]] && slug="r$slug"
+            tag="${base}-snap.${slug}.g${sha:0:8}"
+            # Official semver.org pattern (without build metadata, which Docker tags cannot hold).
+            semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?$'
+            if ! [[ "$tag" =~ $semver ]]; then
+              echo "::error::Snapshot tag '$tag' is not valid semver."
+              exit 1
+            fi
             echo "release=false" >> "$GITHUB_OUTPUT"
-            echo "snapshot-tag=${slug}-${sha:0:8}" >> "$GITHUB_OUTPUT"
+            echo "snapshot-tag=${tag}" >> "$GITHUB_OUTPUT"
           fi
 
       # Only release refs need GAR here, to find the next <n>.
